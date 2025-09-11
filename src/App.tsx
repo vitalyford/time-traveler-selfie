@@ -7,13 +7,15 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Toaster } from '@/components/ui/sonner'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Upload, Camera, Sparkles, AlertCircle, Eye, Key, Plus, X, Clock } from '@phosphor-icons/react'
+import { Upload, Camera, Sparkles, AlertCircle, Eye, Key, Plus, X, Clock, Image as ImageIcon } from '@phosphor-icons/react'
 import { toast } from 'sonner'
+import { GoogleGenAI } from "@google/genai"
 
 interface AgeTransformation {
   id: string
   age: number
   result: string
+  generatedImage?: string
   timestamp: Date
   loading: boolean
   error?: string
@@ -86,53 +88,63 @@ function App() {
     })
   }
 
-  const analyzeAgeTransformation = async (targetAge: number): Promise<string> => {
+  const analyzeAgeTransformation = async (targetAge: number): Promise<{ description: string; imageData?: string }> => {
+    const ai = new GoogleGenAI({ apiKey })
+    
     const base64Image = await convertToBase64(image!)
     
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key=${apiKey}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        contents: [{
-          parts: [
-            {
-              text: `Analyze this photo and imagine how this person might have looked or will look at age ${targetAge}. Be creative and thoughtful in your description, considering natural aging processes, fashion trends of different eras, and life experiences that might show on their face. Keep the description positive and engaging, around 100-150 words. Focus on physical characteristics like facial features, hair, skin, and overall appearance changes that would be age-appropriate.`
-            },
-            {
-              inlineData: {
-                mimeType: image!.type,
-                data: base64Image
-              }
-            }
-          ]
-        }],
-        generationConfig: {
-          temperature: 0.7,
-          topK: 40,
-          topP: 0.95,
-          maxOutputTokens: 200,
-        }
-      })
-    })
-
-    if (!response.ok) {
-      if (response.status === 401) {
-        throw new Error('Invalid API key. Please check your Gemini API key and try again.')
-      } else if (response.status === 429) {
-        throw new Error('API rate limit exceeded. Please wait a moment and try again.')
-      } else {
-        throw new Error(`API request failed: ${response.status}`)
-      }
-    }
-
-    const data = await response.json()
+    // Create a detailed prompt for age transformation
+    const prompt = `Create a realistic photograph showing how the person in this uploaded image would look at age ${targetAge}. 
     
-    if (data.candidates && data.candidates[0] && data.candidates[0].content) {
-      return data.candidates[0].content.parts[0].text
-    } else {
-      throw new Error('No response generated. Please try again with a different image or age.')
+    Analyze the current person's facial features, bone structure, hair, and overall appearance, then generate a new image that accurately depicts them at age ${targetAge}. Consider natural aging processes like:
+    - Facial changes appropriate for the target age
+    - Hair color and texture changes
+    - Skin changes and wrinkles appropriate for the age
+    - Overall appearance evolution
+    - Fashion and style appropriate for someone that age in the current era
+    
+    Make the transformation realistic and natural-looking while maintaining the person's core facial characteristics and identity. The generated image should be a clear, well-lit portrait photo.`
+
+    try {
+      const response = await ai.models.generateContent({
+        model: "gemini-2.5-flash-image-preview",
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              {
+                inlineData: {
+                  mimeType: image!.type,
+                  data: base64Image
+                }
+              }
+            ]
+          }
+        ]
+      })
+
+      let description = ''
+      let imageData: string | undefined
+
+      for (const part of response.candidates[0].content.parts) {
+        if (part.text) {
+          description = part.text
+        } else if (part.inlineData) {
+          imageData = part.inlineData.data
+        }
+      }
+
+      return { description, imageData }
+    } catch (error: any) {
+      if (error.message?.includes('API key')) {
+        throw new Error('Invalid API key. Please check your Gemini API key and try again.')
+      } else if (error.message?.includes('rate limit') || error.message?.includes('429')) {
+        throw new Error('API rate limit exceeded. Please wait a moment and try again.')
+      } else if (error.message?.includes('quota')) {
+        throw new Error('API quota exceeded. Please check your Gemini account usage.')
+      } else {
+        throw new Error(`Image generation failed: ${error.message || 'Unknown error'}`)
+      }
     }
   }
 
@@ -185,10 +197,15 @@ function App() {
     const results = await Promise.allSettled(
       newTransformations.map(async (transformation) => {
         try {
-          const result = await analyzeAgeTransformation(transformation.age)
-          return { ...transformation, result, loading: false }
+          const { description, imageData } = await analyzeAgeTransformation(transformation.age)
+          return { 
+            ...transformation, 
+            result: description || `Generated image for age ${transformation.age}`,
+            generatedImage: imageData ? `data:image/png;base64,${imageData}` : undefined,
+            loading: false 
+          }
         } catch (err) {
-          const errorMessage = err instanceof Error ? err.message : 'Analysis failed'
+          const errorMessage = err instanceof Error ? err.message : 'Image generation failed'
           return { ...transformation, error: errorMessage, loading: false }
         }
       })
@@ -202,7 +219,7 @@ function App() {
     setTransformations(completedTransformations)
     setGlobalLoading(false)
 
-    const successCount = completedTransformations.filter(t => t.result && !t.error).length
+    const successCount = completedTransformations.filter(t => (t.result || t.generatedImage) && !t.error).length
     const errorCount = completedTransformations.filter(t => t.error).length
 
     if (successCount > 0) {
@@ -258,7 +275,7 @@ function App() {
             </h1>
           </div>
           <p className="text-muted-foreground text-lg max-w-2xl mx-auto">
-            Compare how you might look at different ages with AI-powered photo analysis
+            Upload your photo and see how you'd look at different ages with AI-generated images
           </p>
         </div>
 
@@ -355,7 +372,7 @@ function App() {
                   onChange={(e) => setAges(e.target.value)}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Enter up to 6 ages (0-120) separated by commas for comparison
+                  Enter up to 6 ages (0-120) separated by commas for AI image generation
                 </p>
               </div>
 
@@ -368,12 +385,12 @@ function App() {
                 {globalLoading ? (
                   <>
                     <div className="w-4 h-4 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin mr-2" />
-                    Analyzing Ages...
+                    Generating Images...
                   </>
                 ) : (
                   <>
-                    <Eye className="w-4 h-4 mr-2" />
-                    Transform Multiple Ages
+                    <ImageIcon className="w-4 h-4 mr-2" />
+                    Generate Age Images
                   </>
                 )}
               </Button>
@@ -385,8 +402,8 @@ function App() {
             <div className="space-y-4">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-accent" />
-                  <Label className="text-base font-semibold">Age Transformations</Label>
+                  <ImageIcon className="w-5 h-5 text-accent" />
+                  <Label className="text-base font-semibold">Generated Age Images</Label>
                 </div>
                 {transformations.length > 0 && (
                   <div className="flex gap-2">
@@ -422,8 +439,8 @@ function App() {
 
               {transformations.length === 0 && !globalLoading && !error && (
                 <div className="text-center py-12 text-muted-foreground">
-                  <Sparkles className="w-16 h-16 mx-auto mb-4 opacity-50" />
-                  <p>Upload a photo and enter ages to see the transformations</p>
+                  <ImageIcon className="w-16 h-16 mx-auto mb-4 opacity-50" />
+                  <p>Upload a photo and enter ages to generate age transformations</p>
                 </div>
               )}
 
@@ -472,8 +489,27 @@ function App() {
                         )}
 
                         {transformation.result && !transformation.loading && !transformation.error && (
-                          <div className="bg-gradient-to-r from-accent/10 to-primary/10 p-3 rounded-lg border">
-                            <p className="text-sm leading-relaxed">{transformation.result}</p>
+                          <div className="space-y-3">
+                            {transformation.generatedImage && (
+                              <div className="relative">
+                                <img 
+                                  src={transformation.generatedImage}
+                                  alt={`Generated appearance at age ${transformation.age}`}
+                                  className="w-full max-w-sm mx-auto rounded-lg border shadow-sm"
+                                />
+                                <Badge 
+                                  variant="secondary" 
+                                  className="absolute top-2 left-2 bg-background/90 backdrop-blur-sm"
+                                >
+                                  Age {transformation.age}
+                                </Badge>
+                              </div>
+                            )}
+                            {transformation.result && (
+                              <div className="bg-gradient-to-r from-accent/10 to-primary/10 p-3 rounded-lg border">
+                                <p className="text-sm leading-relaxed">{transformation.result}</p>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -486,7 +522,7 @@ function App() {
         </div>
 
         {/* Comparison View */}
-        {transformations.filter(t => t.result && !t.error).length > 1 && (
+        {transformations.filter(t => (t.result || t.generatedImage) && !t.error).length > 1 && (
           <Card className="p-6">
             <div className="space-y-4">
               <div className="flex items-center gap-2 mb-4">
@@ -496,7 +532,7 @@ function App() {
               
               <div className="grid gap-4 sm:grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
                 {transformations
-                  .filter(t => t.result && !t.error)
+                  .filter(t => (t.result || t.generatedImage) && !t.error)
                   .sort((a, b) => a.age - b.age)
                   .map((transformation) => (
                     <Card key={`compare-${transformation.id}`} className="p-4 bg-gradient-to-br from-card to-muted/20 hover:shadow-md transition-shadow">
@@ -506,11 +542,22 @@ function App() {
                             Age {transformation.age}
                           </Badge>
                         </div>
-                        <div className="bg-background/50 p-3 rounded-lg border">
-                          <p className="text-xs leading-relaxed text-center">
-                            {transformation.result}
-                          </p>
-                        </div>
+                        {transformation.generatedImage && (
+                          <div className="relative">
+                            <img 
+                              src={transformation.generatedImage}
+                              alt={`Comparison at age ${transformation.age}`}
+                              className="w-full aspect-square object-cover rounded-lg border"
+                            />
+                          </div>
+                        )}
+                        {transformation.result && (
+                          <div className="bg-background/50 p-3 rounded-lg border">
+                            <p className="text-xs leading-relaxed text-center">
+                              {transformation.result}
+                            </p>
+                          </div>
+                        )}
                       </div>
                     </Card>
                   ))}
@@ -521,7 +568,7 @@ function App() {
 
         {/* Footer */}
         <div className="text-center text-xs text-muted-foreground py-4">
-          Powered by Google Gemini AI • No data is stored or transmitted beyond your session
+          Powered by Google Gemini AI Image Generation • No data is stored or transmitted beyond your session
         </div>
       </div>
     </div>
