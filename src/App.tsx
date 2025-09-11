@@ -6,18 +6,29 @@ import { Label } from '@/components/ui/label'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Toaster } from '@/components/ui/sonner'
-import { Upload, Camera, Sparkles, AlertCircle, Eye, Key } from '@phosphor-icons/react'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Upload, Camera, Sparkles, AlertCircle, Eye, Key, Plus, X, Clock } from '@phosphor-icons/react'
 import { toast } from 'sonner'
+
+interface AgeTransformation {
+  id: string
+  age: number
+  result: string
+  timestamp: Date
+  loading: boolean
+  error?: string
+}
 
 function App() {
   const [apiKey, setApiKey] = useState('')
   const [image, setImage] = useState<File | null>(null)
   const [imagePreview, setImagePreview] = useState<string | null>(null)
-  const [age, setAge] = useState('')
-  const [result, setResult] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [ages, setAges] = useState<string>('')
+  const [transformations, setTransformations] = useState<AgeTransformation[]>([])
+  const [globalLoading, setGlobalLoading] = useState(false)
   const [error, setError] = useState('')
   const [showApiKey, setShowApiKey] = useState(false)
+  const [selectedTransformations, setSelectedTransformations] = useState<Set<string>>(new Set())
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -75,7 +86,66 @@ function App() {
     })
   }
 
-  const analyzeImage = async () => {
+  const analyzeAgeTransformation = async (targetAge: number): Promise<string> => {
+    const base64Image = await convertToBase64(image!)
+    
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key=${apiKey}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        contents: [{
+          parts: [
+            {
+              text: `Analyze this photo and imagine how this person might have looked or will look at age ${targetAge}. Be creative and thoughtful in your description, considering natural aging processes, fashion trends of different eras, and life experiences that might show on their face. Keep the description positive and engaging, around 100-150 words. Focus on physical characteristics like facial features, hair, skin, and overall appearance changes that would be age-appropriate.`
+            },
+            {
+              inlineData: {
+                mimeType: image!.type,
+                data: base64Image
+              }
+            }
+          ]
+        }],
+        generationConfig: {
+          temperature: 0.7,
+          topK: 40,
+          topP: 0.95,
+          maxOutputTokens: 200,
+        }
+      })
+    })
+
+    if (!response.ok) {
+      if (response.status === 401) {
+        throw new Error('Invalid API key. Please check your Gemini API key and try again.')
+      } else if (response.status === 429) {
+        throw new Error('API rate limit exceeded. Please wait a moment and try again.')
+      } else {
+        throw new Error(`API request failed: ${response.status}`)
+      }
+    }
+
+    const data = await response.json()
+    
+    if (data.candidates && data.candidates[0] && data.candidates[0].content) {
+      return data.candidates[0].content.parts[0].text
+    } else {
+      throw new Error('No response generated. Please try again with a different image or age.')
+    }
+  }
+
+  const parseAges = (agesInput: string): number[] => {
+    return agesInput
+      .split(',')
+      .map(age => age.trim())
+      .filter(age => age !== '')
+      .map(age => parseInt(age))
+      .filter(age => !isNaN(age) && age >= 0 && age <= 120)
+  }
+
+  const analyzeMultipleAges = async () => {
     if (!apiKey.trim()) {
       setError('Please enter your Gemini API key first.')
       return
@@ -86,79 +156,99 @@ function App() {
       return
     }
 
-    if (!age.trim() || isNaN(Number(age)) || Number(age) < 0 || Number(age) > 120) {
-      setError('Please enter a valid age between 0 and 120.')
+    const ageList = parseAges(ages)
+    if (ageList.length === 0) {
+      setError('Please enter valid ages between 0 and 120, separated by commas.')
       return
     }
 
-    setLoading(true)
-    setError('')
-    setResult('')
-
-    try {
-      const base64Image = await convertToBase64(image)
-      
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key=${apiKey}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              {
-                text: `Analyze this photo and imagine how this person might have looked or will look at age ${age}. Be creative and thoughtful in your description, considering natural aging processes, fashion trends of different eras, and life experiences that might show on their face. Keep the description positive and engaging, around 100-150 words. Focus on physical characteristics like facial features, hair, skin, and overall appearance changes that would be age-appropriate.`
-              },
-              {
-                inlineData: {
-                  mimeType: image.type,
-                  data: base64Image
-                }
-              }
-            ]
-          }],
-          generationConfig: {
-            temperature: 0.7,
-            topK: 40,
-            topP: 0.95,
-            maxOutputTokens: 200,
-          }
-        })
-      })
-
-      if (!response.ok) {
-        if (response.status === 401) {
-          throw new Error('Invalid API key. Please check your Gemini API key and try again.')
-        } else if (response.status === 429) {
-          throw new Error('API rate limit exceeded. Please wait a moment and try again.')
-        } else {
-          throw new Error(`API request failed: ${response.status}`)
-        }
-      }
-
-      const data = await response.json()
-      
-      if (data.candidates && data.candidates[0] && data.candidates[0].content) {
-        const generatedText = data.candidates[0].content.parts[0].text
-        setResult(generatedText)
-        toast.success('Age transformation complete!')
-      } else {
-        throw new Error('No response generated. Please try again with a different image or age.')
-      }
-
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'An unexpected error occurred. Please try again.'
-      setError(errorMessage)
-      toast.error('Analysis failed')
-    } finally {
-      setLoading(false)
+    if (ageList.length > 6) {
+      setError('Please limit to 6 ages maximum for optimal performance.')
+      return
     }
+
+    setGlobalLoading(true)
+    setError('')
+
+    // Create initial transformation objects
+    const newTransformations: AgeTransformation[] = ageList.map(age => ({
+      id: `${age}-${Date.now()}`,
+      age,
+      result: '',
+      timestamp: new Date(),
+      loading: true
+    }))
+
+    setTransformations(newTransformations)
+
+    // Process each age transformation
+    const results = await Promise.allSettled(
+      newTransformations.map(async (transformation) => {
+        try {
+          const result = await analyzeAgeTransformation(transformation.age)
+          return { ...transformation, result, loading: false }
+        } catch (err) {
+          const errorMessage = err instanceof Error ? err.message : 'Analysis failed'
+          return { ...transformation, error: errorMessage, loading: false }
+        }
+      })
+    )
+
+    // Update transformations with results
+    const completedTransformations = results.map((result, index) => 
+      result.status === 'fulfilled' ? result.value : newTransformations[index]
+    )
+
+    setTransformations(completedTransformations)
+    setGlobalLoading(false)
+
+    const successCount = completedTransformations.filter(t => t.result && !t.error).length
+    const errorCount = completedTransformations.filter(t => t.error).length
+
+    if (successCount > 0) {
+      toast.success(`${successCount} age transformation${successCount > 1 ? 's' : ''} completed!`)
+    }
+    if (errorCount > 0) {
+      toast.error(`${errorCount} transformation${errorCount > 1 ? 's' : ''} failed`)
+    }
+  }
+
+  const removeTransformation = (id: string) => {
+    setTransformations(prev => prev.filter(t => t.id !== id))
+    setSelectedTransformations(prev => {
+      const newSet = new Set(prev)
+      newSet.delete(id)
+      return newSet
+    })
+  }
+
+  const toggleTransformationSelection = (id: string) => {
+    setSelectedTransformations(prev => {
+      const newSet = new Set(prev)
+      if (newSet.has(id)) {
+        newSet.delete(id)
+      } else {
+        newSet.add(id)
+      }
+      return newSet
+    })
+  }
+
+  const clearSelectedTransformations = () => {
+    setTransformations(prev => prev.filter(t => !selectedTransformations.has(t.id)))
+    setSelectedTransformations(new Set())
+  }
+
+  const clearAllTransformations = () => {
+    setTransformations([])
+    setSelectedTransformations(new Set())
+    setAges('')
   }
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-background via-card to-background p-4">
       <Toaster />
-      <div className="max-w-4xl mx-auto space-y-6">
+      <div className="max-w-6xl mx-auto space-y-6">
         {/* Header */}
         <div className="text-center space-y-4 py-8">
           <div className="flex items-center justify-center gap-3">
@@ -168,7 +258,7 @@ function App() {
             </h1>
           </div>
           <p className="text-muted-foreground text-lg max-w-2xl mx-auto">
-            Discover how you might have looked at different ages with AI-powered photo analysis
+            Compare how you might look at different ages with AI-powered photo analysis
           </p>
         </div>
 
@@ -203,9 +293,9 @@ function App() {
           </div>
         </Card>
 
-        <div className="grid md:grid-cols-2 gap-6">
+        <div className="grid lg:grid-cols-5 gap-6">
           {/* Upload Section */}
-          <Card className="p-6">
+          <Card className="lg:col-span-2 p-6">
             <div className="space-y-4">
               <div className="flex items-center gap-2 mb-4">
                 <Camera className="w-5 h-5 text-primary" />
@@ -256,33 +346,34 @@ function App() {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="age-input">Target Age</Label>
+                <Label htmlFor="ages-input">Target Ages</Label>
                 <Input
-                  id="age-input"
-                  type="number"
-                  placeholder="Enter age (0-120)"
-                  value={age}
-                  onChange={(e) => setAge(e.target.value)}
-                  min="0"
-                  max="120"
+                  id="ages-input"
+                  type="text"
+                  placeholder="Enter ages separated by commas (e.g., 5, 25, 45, 65)"
+                  value={ages}
+                  onChange={(e) => setAges(e.target.value)}
                 />
+                <p className="text-xs text-muted-foreground">
+                  Enter up to 6 ages (0-120) separated by commas for comparison
+                </p>
               </div>
 
               <Button
-                onClick={analyzeImage}
-                disabled={loading || !apiKey || !image || !age}
+                onClick={analyzeMultipleAges}
+                disabled={globalLoading || !apiKey || !image || !ages.trim()}
                 className="w-full"
                 size="lg"
               >
-                {loading ? (
+                {globalLoading ? (
                   <>
                     <div className="w-4 h-4 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin mr-2" />
-                    Analyzing...
+                    Analyzing Ages...
                   </>
                 ) : (
                   <>
                     <Eye className="w-4 h-4 mr-2" />
-                    Transform Image
+                    Transform Multiple Ages
                   </>
                 )}
               </Button>
@@ -290,11 +381,36 @@ function App() {
           </Card>
 
           {/* Results Section */}
-          <Card className="p-6">
+          <Card className="lg:col-span-3 p-6">
             <div className="space-y-4">
-              <div className="flex items-center gap-2 mb-4">
-                <Sparkles className="w-5 h-5 text-accent" />
-                <Label className="text-base font-semibold">Age Transformation</Label>
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-accent" />
+                  <Label className="text-base font-semibold">Age Transformations</Label>
+                </div>
+                {transformations.length > 0 && (
+                  <div className="flex gap-2">
+                    {selectedTransformations.size > 0 && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={clearSelectedTransformations}
+                        className="text-xs"
+                      >
+                        <X className="w-3 h-3 mr-1" />
+                        Remove Selected
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={clearAllTransformations}
+                      className="text-xs"
+                    >
+                      Clear All
+                    </Button>
+                  </div>
+                )}
               </div>
 
               {error && (
@@ -304,41 +420,104 @@ function App() {
                 </Alert>
               )}
 
-              {loading && (
-                <div className="space-y-3">
-                  <div className="h-4 bg-muted rounded shimmer"></div>
-                  <div className="h-4 bg-muted rounded shimmer"></div>
-                  <div className="h-4 bg-muted rounded shimmer w-3/4"></div>
-                </div>
-              )}
-
-              {result && !loading && (
-                <div className="space-y-4">
-                  <div className="bg-gradient-to-r from-accent/10 to-primary/10 p-4 rounded-lg border">
-                    <p className="text-sm leading-relaxed">{result}</p>
-                  </div>
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setResult('')
-                      setAge('')
-                    }}
-                    className="w-full"
-                  >
-                    Try Another Age
-                  </Button>
-                </div>
-              )}
-
-              {!result && !loading && !error && (
+              {transformations.length === 0 && !globalLoading && !error && (
                 <div className="text-center py-12 text-muted-foreground">
                   <Sparkles className="w-16 h-16 mx-auto mb-4 opacity-50" />
-                  <p>Upload a photo and enter an age to see the transformation</p>
+                  <p>Upload a photo and enter ages to see the transformations</p>
+                </div>
+              )}
+
+              {transformations.length > 0 && (
+                <div className="grid gap-4">
+                  {transformations.map((transformation) => (
+                    <Card key={transformation.id} className="p-4 relative hover:shadow-sm transition-shadow">
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-3">
+                            <Checkbox
+                              checked={selectedTransformations.has(transformation.id)}
+                              onCheckedChange={() => toggleTransformationSelection(transformation.id)}
+                              className="data-[state=checked]:bg-accent data-[state=checked]:border-accent"
+                            />
+                            <div className="flex items-center gap-2">
+                              <Clock className="w-4 h-4 text-muted-foreground" />
+                              <span className="font-semibold text-lg">Age {transformation.age}</span>
+                            </div>
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => removeTransformation(transformation.id)}
+                            className="hover:bg-destructive/10 hover:text-destructive"
+                          >
+                            <X className="w-4 h-4" />
+                          </Button>
+                        </div>
+
+                        {transformation.loading && (
+                          <div className="space-y-2">
+                            <div className="h-3 bg-muted rounded shimmer"></div>
+                            <div className="h-3 bg-muted rounded shimmer"></div>
+                            <div className="h-3 bg-muted rounded shimmer w-2/3"></div>
+                          </div>
+                        )}
+
+                        {transformation.error && (
+                          <Alert variant="destructive">
+                            <AlertCircle className="h-4 w-4" />
+                            <AlertDescription className="text-sm">
+                              {transformation.error}
+                            </AlertDescription>
+                          </Alert>
+                        )}
+
+                        {transformation.result && !transformation.loading && !transformation.error && (
+                          <div className="bg-gradient-to-r from-accent/10 to-primary/10 p-3 rounded-lg border">
+                            <p className="text-sm leading-relaxed">{transformation.result}</p>
+                          </div>
+                        )}
+                      </div>
+                    </Card>
+                  ))}
                 </div>
               )}
             </div>
           </Card>
         </div>
+
+        {/* Comparison View */}
+        {transformations.filter(t => t.result && !t.error).length > 1 && (
+          <Card className="p-6">
+            <div className="space-y-4">
+              <div className="flex items-center gap-2 mb-4">
+                <Eye className="w-5 h-5 text-primary" />
+                <Label className="text-base font-semibold">Side-by-Side Comparison</Label>
+              </div>
+              
+              <div className="grid gap-4 sm:grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
+                {transformations
+                  .filter(t => t.result && !t.error)
+                  .sort((a, b) => a.age - b.age)
+                  .map((transformation) => (
+                    <Card key={`compare-${transformation.id}`} className="p-4 bg-gradient-to-br from-card to-muted/20 hover:shadow-md transition-shadow">
+                      <div className="space-y-3">
+                        <div className="text-center">
+                          <Badge variant="secondary" className="text-sm font-semibold">
+                            Age {transformation.age}
+                          </Badge>
+                        </div>
+                        <div className="bg-background/50 p-3 rounded-lg border">
+                          <p className="text-xs leading-relaxed text-center">
+                            {transformation.result}
+                          </p>
+                        </div>
+                      </div>
+                    </Card>
+                  ))}
+              </div>
+            </div>
+          </Card>
+        )}
 
         {/* Footer */}
         <div className="text-center text-xs text-muted-foreground py-4">
